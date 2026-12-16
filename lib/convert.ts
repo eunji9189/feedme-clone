@@ -1,8 +1,10 @@
 import { lookup as dnsLookup } from "node:dns/promises";
+import type { LookupAddress } from "node:dns";
 import { isIP } from "node:net";
 
 import { Defuddle } from "defuddle/node";
 import { parseHTML } from "linkedom";
+import { Agent, fetch as undiciFetch } from "undici";
 
 import type { ConvertErrorCode } from "@/lib/errors";
 
@@ -34,8 +36,8 @@ export async function convertUrl(
   input: string,
   deps: ConvertDeps = {}
 ): Promise<ConvertResult> {
-  const doFetch = deps.fetch ?? fetch;
   const resolveHost = deps.lookup ?? defaultLookup;
+  const doFetch = deps.fetch ?? guardedFetch(resolveHost);
 
   let current = parseHttpUrl(input);
   let response: Response | null = null;
@@ -52,8 +54,8 @@ export async function convertUrl(
           "user-agent": "Mozilla/5.0 (compatible; UrlToMarkdown/1.0)",
         },
       });
-    } catch {
-      throw new ConvertError("fetch-failed");
+    } catch (error) {
+      throw hasBlockedCause(error) ? new ConvertError("blocked") : new ConvertError("fetch-failed");
     }
 
     const location = response.headers.get("location");
@@ -121,6 +123,46 @@ async function assertPublicHost(
   }
   if (addresses.length === 0) throw new ConvertError("fetch-failed");
   if (addresses.some(isBlockedAddress)) throw new ConvertError("blocked");
+}
+
+class BlockedAddressError extends Error {}
+
+function hasBlockedCause(error: unknown): boolean {
+  for (let e = error; e instanceof Error; e = e.cause) {
+    if (e instanceof BlockedAddressError) return true;
+  }
+  return false;
+}
+
+/**
+ * 접속 시점에 이름을 풀고, 사설 주소가 하나라도 있으면 거절한다.
+ * 소켓은 여기서 돌려준 주소로만 연결하므로, 사전 검사와 실제 접속이 서로 다른
+ * DNS 응답을 쓰는 재바인딩이 성립하지 않는다.
+ */
+function guardedFetch(resolveHost: (hostname: string) => Promise<string[]>): typeof fetch {
+  const agent = new Agent({
+    connect: {
+      lookup(hostname, options, callback) {
+        resolveHost(hostname).then(
+          (addresses) => {
+            if (addresses.length === 0 || addresses.some(isBlockedAddress)) {
+              callback(new BlockedAddressError(), []);
+              return;
+            }
+            const records: LookupAddress[] = addresses.map((address) => ({
+              address,
+              family: isIP(address),
+            }));
+            if (options.all) callback(null, records);
+            else callback(null, records[0].address, records[0].family);
+          },
+          (error) => callback(error, [])
+        );
+      },
+    },
+  });
+  return ((input: Parameters<typeof undiciFetch>[0], init?: Parameters<typeof undiciFetch>[1]) =>
+    undiciFetch(input, { ...init, dispatcher: agent })) as unknown as typeof fetch;
 }
 
 async function defaultLookup(hostname: string): Promise<string[]> {
