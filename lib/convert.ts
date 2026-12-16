@@ -150,13 +150,19 @@ function isBlockedIpv4(address: string): boolean {
 
 function isBlockedIpv6(address: string): boolean {
   const groups = expandIpv6(address);
-  if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
-    // IPv4-mapped (::ffff:a.b.c.d): judge by the embedded IPv4 address.
-    const v4 = [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff];
-    return isBlockedIpv4(v4.join("."));
+  const embedded = (hi: number, lo: number) =>
+    isBlockedIpv4([hi >> 8, hi & 0xff, lo >> 8, lo & 0xff].join("."));
+  const leadingZeros = (count: number) => groups.slice(0, count).every((g) => g === 0);
+
+  if (leadingZeros(8)) return true; // ::
+  if (leadingZeros(7) && groups[7] === 1) return true; // ::1
+  // IPv4를 품은 형태는 안에 든 IPv4 주소로 판단한다.
+  if (leadingZeros(5) && groups[5] === 0xffff) return embedded(groups[6], groups[7]); // ::ffff:a.b.c.d
+  if (leadingZeros(6)) return embedded(groups[6], groups[7]); // ::a.b.c.d (IPv4-compatible)
+  if (groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0)) {
+    return embedded(groups[6], groups[7]); // NAT64 64:ff9b::/96
   }
-  if (groups.every((g) => g === 0)) return true; // ::
-  if (groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1) return true; // ::1
+  if (groups[0] === 0x2002) return embedded(groups[1], groups[2]); // 6to4
   if ((groups[0] & 0xfe00) === 0xfc00) return true; // fc00::/7
   if ((groups[0] & 0xffc0) === 0xfe80) return true; // fe80::/10
   if ((groups[0] & 0xff00) === 0xff00) return true; // ff00::/8
@@ -215,7 +221,11 @@ async function extract(html: string, url: string): Promise<ConvertResult> {
   let result;
   try {
     const { document } = parseHTML(html);
-    result = await Defuddle(document, url, { markdown: true });
+    result = await Defuddle(document, url, {
+      markdown: true,
+      // 사이트별 비동기 추출기는 검증 없는 별도 요청을 보내므로 끈다.
+      useAsync: false,
+    });
   } catch {
     throw new ConvertError("empty");
   }

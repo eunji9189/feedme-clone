@@ -360,6 +360,17 @@ describe("LLM으로 열기", () => {
     );
   });
 
+  test("클립보드 API를 쓸 수 없어도 새 채팅은 열리고 직접 복사하라는 안내를 보여준다", async () => {
+    const long = "가나다라마바사 ".repeat(1200);
+    const { user, open } = await ready(long);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
+
+    await user.click(screen.getByRole("button", { name: /ChatGPT로 열기/ }));
+
+    expect(open).toHaveBeenCalledWith("https://chatgpt.com/", "_blank", "noopener,noreferrer");
+    expect(await screen.findByRole("status")).toHaveTextContent("클립보드에 복사하지 못했습니다");
+  });
+
   test("넘겨질 글자 수를 안내하고 길면 클립보드 방식임을 알려준다", async () => {
     const { user } = await ready("가".repeat(2000));
 

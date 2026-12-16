@@ -139,7 +139,9 @@ export function Converter() {
     const handoff = buildLlmHandoff(service, payload);
     // 사용자 클릭 직후에 창을 열어야 팝업 차단을 피한다. 클립보드 복사는 같은 클릭에서 함께 시작한다.
     const copying =
-      handoff.mode === "clipboard" ? navigator.clipboard.writeText(handoff.text) : null;
+      handoff.mode === "clipboard"
+        ? Promise.resolve().then(() => navigator.clipboard.writeText(handoff.text))
+        : null;
     window.open(handoff.url, "_blank", "noopener,noreferrer");
     if (!copying) {
       setStatus(`${name} 새 채팅을 열었습니다. 질문이 채워진 상태로 시작합니다.`);
