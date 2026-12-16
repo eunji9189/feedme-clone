@@ -1,5 +1,8 @@
 // @vitest-environment node
 
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+
 import { describe, expect, test, vi } from "vitest";
 
 import { ConvertError, convertUrl } from "@/lib/convert";
@@ -307,5 +310,30 @@ describe("convertUrl: 가져오기 실패와 응답 제한", () => {
     );
 
     expect(code).toBe("too-large");
+  });
+});
+
+describe("convertUrl: DNS 재바인딩", () => {
+  test("검사 때는 공개 주소, 접속 때는 사설 주소로 풀리는 이름은 접속하지 않고 blocked 오류다", async () => {
+    let requests = 0;
+    const server = createServer((_req, res) => {
+      requests += 1;
+      res.writeHead(200, { "content-type": "text/html" }).end(ARTICLE_HTML);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+
+    let calls = 0;
+    // 첫 번째 해석(검사)은 공개 주소, 이후(실제 접속)는 루프백을 돌려주는 재바인딩 DNS.
+    const rebinding = async () => (calls++ === 0 ? ["93.184.216.34"] : ["127.0.0.1"]);
+
+    try {
+      expect(await codeOf(convertUrl(`http://rebind.test:${port}/`, { lookup: rebinding }))).toBe(
+        "blocked"
+      );
+      expect(requests).toBe(0);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });
